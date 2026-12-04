@@ -1,0 +1,70 @@
+amap:
+  cache_size:
+    district: 200
+    geocode: 500
+    regeo: 1000
+    search_around: 500
+  daily_quota: 5000000
+  enabled: true
+  timeout: 10
+baidu:
+  daily_quota: 5000
+  enabled: true
+  timeout: 10
+debug:
+  debug_image_dir: .
+  save_debug_images: true
+  verbose: true
+logging:
+  date_format: '%Y-%m-%d %H:%M:%S'
+  file: ''
+  format: '[%(asctime)s] [%(levelname)s] %(message)s'
+  level: INFO
+mbtiles:
+  path: china_map.mbtiles
+  timeout: 30
+multi_api:
+  enabled: true
+  timeout: 15
+  weights:
+    amap: 1.0
+    baidu: 0.9
+    tencent: 0.95
+ocr:
+  easy_threshold: 0.3
+  endpoint_detection_method: skeleton
+  endpoint_radius_max: 400
+  endpoint_radius_min: 150
+  endpoint_radius_ratio: 0.18
+  paddle_threshold: 0.6
+  path_distance_threshold: 60
+  path_sampling_enabled: false
+  path_sampling_interval: 120
+  sample_point_radius_ratio: 0.2
+path:
+  order_method: bfs
+  order_min_points: 10
+performance:
+  enabled: true
+  print_metrics: false
+  report_path: performance_report.json
+services:
+  frontend_port: 8000
+  ocr_port: 5000
+  tile_port: 8001
+tencent:
+  daily_quota: 10000
+  enabled: true
+  timeout: 10
+unet:
+  corner_mask_size: 100
+  enabled: true
+  model_path: models/best_model_20251010_213120.h5
+  tolerance: 80
+  use_corner_mask: true
+# [v3.8.17] 坐标系统配置
+coordinate_system:
+  enable_conversion: true          # 是否启用坐标转换
+  input_system: 'GCJ-02'           # 输入坐标系（地图API返回）
+  output_system: 'WGS-84'          # 输出坐标系（前端使用）
+  mbtiles_system: 'GCJ-02'         # MBTiles数据库坐标系（✅已验证：武汉市1230米→878米证实为GCJ-02）

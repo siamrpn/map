@@ -1,0 +1,11 @@
+FROM nginx:alpine
+
+COPY src/renderer/ /usr/share/nginx/html/
+
+COPY nginx.prod.conf /etc/nginx/nginx.conf
+
+RUN mkdir -p /var/cache/nginx/tiles && chown -R nginx:nginx /var/cache/nginx/tiles
+
+EXPOSE 80
+
+CMD ["nginx", "-g", "daemon off;"]

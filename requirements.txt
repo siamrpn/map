@@ -1,0 +1,31 @@
+# 地图 OCR 系统 - Python 依赖包列表（与 Dockerfile.ocr 保持一致）
+# 安装方法: pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+
+# === Web 框架 ===
+flask==2.3.0
+flask-cors          # mbtiles_tile_server_8001.py（本地瓦片服务）
+
+# === 图像处理 ===
+Pillow
+opencv-python-headless
+scikit-image
+matplotlib
+
+# === 数学计算 / 几何 ===
+numpy<2.0
+scipy
+shapely
+
+# === OCR（RapidOCR，基于 ONNX Runtime，无需 PaddlePaddle）===
+rapidocr-onnxruntime
+
+# === U-Net 路径分割（模型文件 models/*.h5 需单独放置）===
+tensorflow-cpu==2.20.0
+scikit-learn
+
+# === 中文地名解析 / 配置 / 网络 ===
+jionlp
+python-dotenv
+pyyaml
+requests
+pymongo

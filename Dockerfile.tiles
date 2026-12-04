@@ -1,0 +1,19 @@
+FROM node:20-alpine
+
+WORKDIR /app
+
+# 安装 better-sqlite3 需要的编译工具
+RUN sed -i 's|dl-cdn.alpinelinux.org|mirrors.aliyun.com|g' /etc/apk/repositories && \
+    apk add --no-cache python3 make g++
+
+# 只复制瓦片服务主文件
+COPY mbtiles-simple-8001.js .
+
+# 创建最小 package.json，只安装瓦片服务所需的 SQLite 驱动
+RUN echo '{"name":"tile-service","version":"1.0.0"}' > package.json && \
+    npm install better-sqlite3 2>/dev/null || npm install sqlite3
+
+# china_map.mbtiles 通过 volume 挂载，不打进镜像
+EXPOSE 8001
+
+CMD ["node", "mbtiles-simple-8001.js"]

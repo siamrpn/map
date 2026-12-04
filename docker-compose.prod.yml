@@ -1,0 +1,54 @@
+version: '3.8'
+
+# 部署前置：服务器系统 nginx 已占用 80 端口，启动前需先停掉：
+#   systemctl stop nginx && systemctl disable nginx
+
+services:
+
+  # ── 前端 + Nginx 反向代理 ──────────────────────────────
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    container_name: map-frontend
+    ports:
+      - "80:80"
+    depends_on:
+      - tile-service
+      - ocr-service
+    restart: unless-stopped
+    networks:
+      - map-network
+
+  # ── MBTiles 瓦片服务（Node.js，端口 8001）─────────────
+  tile-service:
+    build:
+      context: .
+      dockerfile: Dockerfile.tiles
+    container_name: map-tile-service
+    volumes:
+      - ./china_map.mbtiles:/app/china_map.mbtiles:ro
+    restart: unless-stopped
+    networks:
+      - map-network
+
+  # ── OCR 服务（Python Flask，端口 5000）────────────────
+  ocr-service:
+    build:
+      context: .
+      dockerfile: Dockerfile.ocr
+    container_name: map-ocr-service
+    volumes:
+      - ./china_map.mbtiles:/app/china_map.mbtiles:ro
+      - ./models:/app/models:ro
+    env_file:
+      - .env
+    environment:
+      - MBTILES_DB_PATH=/app/china_map.mbtiles
+    restart: unless-stopped
+    networks:
+      - map-network
+
+networks:
+  map-network:
+    driver: bridge

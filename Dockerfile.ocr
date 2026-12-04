@@ -1,0 +1,76 @@
+FROM python:3.10-slim
+
+WORKDIR /app
+
+# matplotlib 无显示器服务器必须用 Agg 后端
+ENV MPLBACKEND=Agg
+
+# 安装系统依赖（OpenCV headless 需要）
+RUN sed -i 's|deb.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null; \
+    sed -i 's|deb.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list 2>/dev/null; \
+    apt-get update && apt-get install -y --no-install-recommends \
+    libglib2.0-0 \
+    libgomp1 \
+    libgl1 \
+    && rm -rf /var/lib/apt/lists/*
+
+# 安装 Python 依赖（按实际 import 确认）
+# flask         → ocr-mbtiles.py
+# Pillow        → ocr-mbtiles.py (PIL)
+# opencv-headless → ocr-mbtiles.py (cv2)
+# numpy         → ocr-mbtiles.py
+# scipy         → ocr-mbtiles.py
+# jionlp        → ocr-mbtiles.py (jio.parse_location)
+# python-dotenv → ocr-mbtiles.py (load_dotenv)
+# scikit-image  → ocr-mbtiles.py (skimage.morphology)
+# pyyaml        → config_loader.py (yaml)
+# requests      → multi_map_api.py
+RUN pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple \
+    flask==2.3.0 \
+    Pillow \
+    opencv-python-headless \
+    "numpy<2.0" \
+    scipy \
+    jionlp \
+    python-dotenv \
+    scikit-image \
+    pyyaml \
+    requests \
+    pymongo \
+    matplotlib \
+    shapely
+
+# RapidOCR（ONNX Runtime推理，无需PaddlePaddle，兼容无AVX-512的CPU）
+RUN pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple \
+    rapidocr-onnxruntime
+
+# U-Net inference. The model was saved with Keras 3 and is mounted at runtime.
+RUN pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple \
+    tensorflow-cpu==2.20.0 \
+    scikit-learn
+
+# 复制主服务文件
+COPY ocr-mbtiles.py .
+COPY path_midpoint_calculator.py .
+COPY unet_segmentation.py .
+
+# 复制配置文件（config_loader.py 会加载此文件）
+COPY config.yml .
+
+# 复制实际被 import 的本地依赖
+COPY amap_place_api.py .
+COPY config_loader.py .
+COPY multi_map_api.py .
+COPY mercator_utils.py .
+COPY ocr_config.py .
+
+# 复制 utils 目录（包含 paddle_ocr_test.py、color_separation.py 等）
+COPY utils/ ./utils/
+
+# 复制 CoordTransform（ocr-mbtiles.py line 78-79 动态加 path 后 import）
+COPY The_project_to_be_transplanted/utils/ ./The_project_to_be_transplanted/utils/
+
+# china_map.mbtiles 通过 volume 挂载
+EXPOSE 5000
+
+CMD ["python", "ocr-mbtiles.py"]

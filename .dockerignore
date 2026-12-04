@@ -1,0 +1,85 @@
+# 大数据文件（用 volume 挂载）
+china_map.mbtiles
+china_map.mbtiles-shm
+china_map.mbtiles-wal
+map_tiles.mbtiles
+
+# U-Net model is mounted read-only by docker-compose.prod.yml.
+models/
+
+# Node.js
+node_modules/
+npm-debug.log
+dist/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+.venv/
+venv/
+django_map_server/
+
+# 调试/临时文件
+*.log
+*.png
+*.jpg
+debug_*/
+output/
+temp/
+logs/
+ocr_results/
+compare_output/
+debug_output/
+debug_unet_process/
+debug_process/
+tiles/
+
+# 测试脚本（根目录大量一次性脚本）
+analyze_*.py
+batch_*.py
+test_*.py
+retry_*.py
+process_*.py
+generate_*.py
+verify_*.py
+diagnose_*.py
+check_*.py
+fix_*.py
+patch_*.py
+reprocess_*.py
+
+# 废弃目录
+_deprecated/
+legacy/
+sagnac-standalone/
+# The_project_to_be_transplanted 整个目录排除，但保留 utils/（CoordTransform.py 需要）
+The_project_to_be_transplanted/**
+!The_project_to_be_transplanted/utils/
+!The_project_to_be_transplanted/utils/**
+
+# 开发工具
+.git/
+.vscode/
+.idea/
+*.bat
+*.sh
+stories/
+tutorial/
+tests/
+
+# JSON 结果文件
+*_result.json
+*_results*.json
+*_report.json
+*_output.json
+*_final.json
+
+# 文档
+*.md
+docs/
+ui_design_files/
+screenshots/

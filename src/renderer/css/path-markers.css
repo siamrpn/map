@@ -1,0 +1,27 @@
+/* 路径标记样式 */
+.path-marker {
+  background: #3388ff;
+  color: white;
+  border: 2px solid white;
+  border-radius: 50%;
+  width: 20px;
+  height: 20px;
+  text-align: center;
+  line-height: 16px;
+  font-weight: bold;
+  font-size: 10px;
+  box-shadow: 0 2px 4px rgba(0,0,0,0.3);
+  position: relative;
+}
+
+/* 编辑模式标记样式 */
+.path-edit-marker {
+  background: #FF6B6B !important;
+  border: 3px solid white !important;
+  width: 28px !important;
+  height: 28px !important;
+  line-height: 22px !important;
+  font-size: 12px !important;
+  box-shadow: 0 3px 6px rgba(0,0,0,0.3) !important;
+  cursor: pointer !important;
+}

@@ -1,0 +1,1754 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>地图计算工具</title>
+
+  <!-- 静默控制台输出(必须最先加载) -->
+  <!-- 临时禁用以便调试OCR问题 -->
+  <!-- <script src="./silent-console.js"></script> -->
+
+  <!-- 引入样式 - 使用本地库文件(解决CDN加载问题) -->
+  <link rel="stylesheet" href="./lib/element-plus.min.css">
+  <link rel="stylesheet" href="./lib/leaflet.min.css">
+  <link rel="stylesheet" href="https://cdn.bootcdn.net/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+  <link rel="stylesheet" href="./css/index.css">
+  <link rel="stylesheet" href="./css/path-markers.css">
+  <link rel="stylesheet" href="./css/pixel-coordinate-mapping.css">
+
+  <!-- 引入axios用于HTTP请求 -->
+  <script src="./lib/axios.min.js"></script>
+  
+  <!-- 预加载地图容器 -->
+  <style>
+    #map-container {
+      width: 100%;
+      height: 500px;
+      margin-top: 10px;
+    }
+
+    .coord-display-bar {
+      background: #f0f7ff;
+      border: 1px solid #d0e8ff;
+      border-radius: 4px;
+      padding: 6px 12px;
+      margin-top: 6px;
+      font-size: 13px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    
+    /* MongoDB数据展示区样式 */
+    .mongo-data-section {
+      margin-top: 15px;
+      padding: 10px;
+      border: 1px solid #dcdfe6;
+      border-radius: 4px;
+    }
+    
+    .tile-info {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    
+    .tile-item {
+      border: 1px solid #ebeef5;
+      padding: 8px;
+      border-radius: 4px;
+      background-color: #f5f7fa;
+    }
+  </style>
+</head>
+<body>
+  <!-- 应用根容器 -->
+  <div id="app">
+    <el-container>
+      <el-aside width="320px" class="sidebar">
+        <div class="app-header">
+          <h2><i class="fas fa-map-marked-alt"></i> 地图计算工具</h2>
+        </div>
+        
+        <el-form label-width="100px" size="small" class="parameter-form">
+          <h3><i class="fas fa-sliders-h"></i> 参数设置</h3>
+          <el-form-item label="经度">
+            <el-input v-model="longitude" type="number">
+              <template #prefix><i class="fas fa-globe-asia"></i></template>
+            </el-input>
+          </el-form-item>
+          <el-form-item label="纬度">
+            <el-input v-model="latitude" type="number">
+              <template #prefix><i class="fas fa-globe-asia"></i></template>
+            </el-input>
+          </el-form-item>
+          <el-form-item label="缩放级别">
+            <el-input v-model="zoomLevel" type="number" min="3" max="18">
+              <template #prefix><i class="fas fa-search"></i></template>
+            </el-input>
+          </el-form-item>
+          <el-form-item label="r/t参数">
+            <el-input v-model="r_t" type="number">
+              <template #prefix><i class="fas fa-calculator"></i></template>
+            </el-input>
+          </el-form-item>
+
+          <!-- OCR路径采样开关 -->
+          <el-form-item label="路径采样OCR">
+            <el-switch
+              v-model="pathSamplingEnabled"
+              active-text="启用"
+              inactive-text="禁用"
+              active-color="#13ce66"
+              inactive-color="#ff4949"
+              style="width: 100%;">
+            </el-switch>
+            <div style="font-size: 12px; color: #666; margin-top: 5px;">
+              <i class="fas fa-info-circle"></i>
+              启用时覆盖整条红色链路沿线地名，禁用时只识别端点附近地名
+            </div>
+          </el-form-item>
+        
+           <!-- 路径提取方法选择 -->
+            <el-form-item label="路径提取方法">
+              <el-select v-model="pathExtractionMethod" style="width: 100%;">
+                <el-option label="HSV颜色分离（轻量稳定）" value="hsv"></el-option>
+                <el-option label="U-Net深度学习（精度高但吃内存）" value="unet"></el-option>
+              </el-select>
+              <div style="font-size: 12px; color: #666; margin-top: 5px;">
+                <i class="fas fa-info-circle"></i>
+                HSV适合大多数场景，U-Net需要服务器有足够内存
+              </div>
+            </el-form-item>
+ <!-- 地名查询经纬度 -->
+            <el-form-item label="地名查询">
+              <el-input
+                v-model="geocodeSearchText"
+                placeholder="输入地名查询经纬度"
+                @keyup.enter="searchGeocode"
+                clearable>
+                <template #append>
+                  <el-button @click="searchGeocode" :loading="geocodeLoading">
+                    <i class="fas fa-search"></i> 查询
+                  </el-button>
+                </template>
+              </el-input>
+            </el-form-item>
+
+            <!-- 地名查询结果 -->
+            <div v-if="geocodeResults.length > 0" style="margin-bottom: 15px;">
+              <div style="font-size: 12px; color: #666; margin-bottom: 5px;">
+                查询结果 (点击定位到地图):
+              </div>
+              <div v-for="(item, index) in geocodeResults" :key="index"
+                   @click="locateGeocode(item)"
+                   style="padding: 8px; margin: 3px 0; background: #f5f5f5; border-radius: 4px; cursor: pointer; font-size: 12px;"
+                   :style="{ border: '1px solid ' + (item.source === 'amap' ? '#409EFF' : '#67C23A') }">
+                <div style="font-weight: bold;">{{ item.name }}</div>
+                <div style="color: #666;">{{ item.fullAddress }}</div>
+                <div style="color: #409EFF;">经度: {{ item.lng }}, 纬度: {{ item.lat }}</div>
+                <el-tag size="small" :type="item.source === 'amap' ? 'primary' : 'success'">
+                  {{ item.source === 'amap' ? '高德API' : 'MBTiles' }}
+                </el-tag>
+              </div>
+            </div>
+
+
+          <!-- 路径管理模式状态提示 -->
+          <div v-if="isPathManagementMode" style="margin: 10px 0;">
+            <el-alert
+              title="路径管理编辑模式"
+              type="info"
+              :closable="false"
+              show-icon>
+              <template #default>
+                正在编辑: {{ selectedPathIndex >= 0 ? paths[selectedPathIndex]?.name : '未选择' }}
+                <br>拖拽蓝绿色标记编辑路径点，右键删除点
+              </template>
+            </el-alert>
+            <el-button type="success" @click="exitPathManagement" style="width: 100%; margin-top: 10px;">
+              <i class="fas fa-check"></i> 完成编辑
+            </el-button>
+          </div>
+
+          <div class="form-actions">
+            <el-button type="primary" @click="updateMap">
+              <i class="fas fa-sync-alt"></i> 更新地图
+            </el-button>
+            <el-button type="success" @click="addPath">
+              <i class="fas fa-route"></i> 添加路径
+            </el-button>
+            <el-button type="warning" @click="clearPaths">
+              <i class="fas fa-trash-alt"></i> 清除路径
+            </el-button>
+            <el-button type="primary" @click="downloadGeoJSON">
+              <i class="fas fa-download"></i> GeoJSON导出
+            </el-button>
+            <el-button type="success" @click="importGeoJSON">
+              <i class="fas fa-upload"></i> GeoJSON导入
+            </el-button>
+            <el-button type="primary" @click="downloadCalculatedPaths">
+              <i class="fas fa-file-export"></i> 下载计算路径
+            </el-button>
+            <el-button type="success" @click="completePath" :disabled="!isAddingPath">
+              <i class="fas fa-check-circle"></i> 完成路径
+            </el-button>
+            <el-button type="info" @click="showPathManager" :disabled="isPathManagementMode">
+              <i class="fas fa-list-ul"></i> 路径管理
+            </el-button>
+            <el-button type="primary" @click="exportMapImage">
+              <i class="fas fa-camera"></i> 导出图片
+            </el-button>
+          </div>
+        </el-form>
+        
+        <div class="upload-section">
+          <h3><i class="fas fa-file-upload"></i> 上传GeoJSON</h3>
+          <el-upload
+            action="#"
+            :auto-upload="false"
+            :on-change="handleFileChange">
+            <el-button size="small" type="primary">
+              <i class="fas fa-file-import"></i> 选择文件
+            </el-button>
+          </el-upload>
+          <el-button size="small" type="success" @click="uploadGeoJSON">
+            <i class="fas fa-upload"></i> 上传
+          </el-button>
+        </div>
+        
+        <!-- MongoDB数据查询部分 -->
+        <div class="mongo-data-section">
+          <h3><i class="fas fa-database"></i> MongoDB数据</h3>
+          <el-form-item label="瓦片坐标">
+            <el-input v-model="tileQuery.z" type="number" placeholder="缩放级别z" style="width: 80px; margin-right: 5px;"></el-input>
+            <el-input v-model="tileQuery.x" type="number" placeholder="坐标x" style="width: 80px; margin-right: 5px;"></el-input>
+            <el-input v-model="tileQuery.y" type="number" placeholder="坐标y" style="width: 80px;"></el-input>
+          </el-form-item>
+          <el-button size="small" type="primary" @click="fetchTileData">
+            <i class="fas fa-search"></i> 查询瓦片
+          </el-button>
+          <el-button size="small" type="success" @click="fetchCurrentTiles">
+            <i class="fas fa-map"></i> 获取当前瓦片
+          </el-button>
+        </div>
+      </el-aside>
+      
+      <el-main>
+        <el-tabs v-model="activeTab" type="border-card">
+          <el-tab-pane label="地图" name="map">
+            <template #label>
+              <span><i class="fas fa-map"></i> 地图</span>
+            </template>
+            
+            <!-- 地图控制栏 -->
+            <div class="map-controls">
+              <el-button-group>
+                <el-button size="small" @click="zoomIn"><i class="fas fa-plus"></i></el-button>
+                <el-button size="small" @click="zoomOut"><i class="fas fa-minus"></i></el-button>
+              </el-button-group>
+              <el-button size="small" @click="locateMe" type="info">
+                <i class="fas fa-location-arrow"></i> 定位
+              </el-button>
+              
+              <!-- 地图源切换开关 -->
+              <el-switch
+                v-model="useMongoDBSource"
+                active-text="MongoDB数据源"
+                inactive-text="高德地图"
+                @change="switchMapSource"
+                style="margin-left: 15px;">
+              </el-switch>
+
+              <!-- 获取坐标按钮 -->
+              <el-button size="small" @click="toggleCoordMode" :type="coordPickMode ? 'warning' : 'default'" style="margin-left: 15px;">
+                <i class="fas fa-crosshairs"></i>
+                {{ coordPickMode ? '取消获取' : '获取坐标' }}
+              </el-button>
+            </div>
+
+            <!-- 坐标显示条 -->
+            <div v-if="pickedCoord" class="coord-display-bar">
+              <i class="fas fa-map-marker-alt"></i>
+              <span>纬度: <b>{{ pickedCoord.lat.toFixed(6) }}</b></span>
+              <span style="margin-left:12px;">经度: <b>{{ pickedCoord.lng.toFixed(6) }}</b></span>
+              <el-button size="mini" style="margin-left:10px;" @click="copyCoord">复制</el-button>
+              <el-button size="mini" @click="clearCoord">清除</el-button>
+            </div>
+            
+            <!-- 地图容器包装层（面板悬浮在地图上方） -->
+            <div style="position:relative;">
+              <div id="map-container"></div>
+              <link-comparison-panel :paths="paths"></link-comparison-panel>
+            </div>
+
+            <!-- 像素坐标转换工具 -->
+            <div class="pixel-coordinate-converter" style="margin: 20px 0; padding: 15px; border: 1px solid #ddd; border-radius: 8px; background-color: #fafafa;">
+              <h4><i class="fas fa-crosshairs"></i> 像素坐标转经纬度工具</h4>
+              <div style="display: grid; grid-template-columns: 1fr 1fr 1fr auto; gap: 10px; align-items: end;">
+                <el-form-item label="X坐标 (像素)">
+                  <el-input v-model.number="pixelConverter.x" type="number" placeholder="400"></el-input>
+                </el-form-item>
+                <el-form-item label="Y坐标 (像素)">
+                  <el-input v-model.number="pixelConverter.y" type="number" placeholder="300"></el-input>
+                </el-form-item>
+                <el-form-item label="缩放级别">
+                  <el-input v-model.number="pixelConverter.zoom" type="number" placeholder="10" min="1" max="18"></el-input>
+                </el-form-item>
+                <el-button type="primary" @click="convertPixelToCoordinates" :loading="pixelConverter.loading">
+                  <i class="fas fa-calculator"></i> 转换
+                </el-button>
+              </div>
+
+              <!-- 转换结果显示 -->
+              <div v-if="pixelConverter.result" class="conversion-result" style="margin-top: 15px; padding: 15px; background-color: #f0f9ff; border-left: 4px solid #409eff; border-radius: 4px;">
+                <h5 style="margin: 0 0 10px 0; color: #409eff;"><i class="fas fa-map-pin"></i> 转换结果</h5>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 15px;">
+                  <div>
+                    <strong>纬度 (Latitude):</strong>
+                    <div style="font-size: 16px; font-weight: bold; color: #67C23A;">{{ pixelConverter.result.lat }}°</div>
+                  </div>
+                  <div>
+                    <strong>经度 (Longitude):</strong>
+                    <div style="font-size: 16px; font-weight: bold; color: #67C23A;">{{ pixelConverter.result.lng }}°</div>
+                  </div>
+                </div>
+                <div style="margin-top: 10px; font-size: 12px; color: #666;">
+                  <strong>输入:</strong> X={{ pixelConverter.result.input.x }}, Y={{ pixelConverter.result.input.y }}, Zoom={{ pixelConverter.result.input.zoom }}
+                </div>
+              </div>
+
+              <!-- 错误信息 -->
+              <div v-if="pixelConverter.error" class="conversion-error" style="margin-top: 15px;">
+                <el-alert :title="pixelConverter.error" type="error" :closable="false"></el-alert>
+              </div>
+            </div>
+            
+            <!-- 校准入口（OCR有结果时显示） -->
+            <div v-if="manualAnnotation.hasCalibrationData && !manualAnnotation.active"
+                 style="margin: 15px 0; padding: 10px; border: 1px solid #e6a23c; border-radius: 8px; background: #fdf6ec;">
+              <el-button type="warning" @click="startCalibration">
+                <i class="fas fa-crosshairs"></i> 开始校准链路
+              </el-button>
+              <span style="color: #909399; margin-left: 8px;">可手动调整链路位置和缩放</span>
+            </div>
+
+            <!-- 人工标注校正面板（激活后显示） -->
+            <div v-if="manualAnnotation.active" style="margin: 15px 0; padding: 15px; border: 1px solid #e6a23c; border-radius: 8px; background: #fdf6ec;">
+              <h4 style="margin: 0 0 12px 0; color: #e6a23c;">
+                <i class="fas fa-crosshairs"></i> 链路校正
+              </h4>
+
+              <!-- 平移控制 -->
+              <div style="margin-bottom: 15px;">
+                <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 8px;">
+                  <label style="white-space: nowrap;">平移步长(°):</label>
+                  <el-slider v-model="manualAnnotation.panStep" :min="0.001" :max="1.0" :step="0.001" :format-tooltip="v => v.toFixed(3)" style="flex: 1;"></el-slider>
+                  <span style="min-width: 50px; text-align: right; font-size: 12px;">{{ manualAnnotation.panStep.toFixed(3) }}°</span>
+                </div>
+                <div style="display: flex; justify-content: center; gap: 4px;">
+                  <el-button size="small" @click="panAnnotation('left')" title="左移">
+                    <i class="fas fa-arrow-left"></i>
+                  </el-button>
+                  <div style="display: flex; flex-direction: column; gap: 4px;">
+                    <el-button size="small" @click="panAnnotation('up')" title="上移">
+                      <i class="fas fa-arrow-up"></i>
+                    </el-button>
+                    <el-button size="small" @click="panAnnotation('down')" title="下移">
+                      <i class="fas fa-arrow-down"></i>
+                    </el-button>
+                  </div>
+                  <el-button size="small" @click="panAnnotation('right')" title="右移">
+                    <i class="fas fa-arrow-right"></i>
+                  </el-button>
+                </div>
+              </div>
+
+              <!-- 缩放滑块 -->
+              <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 15px; margin-bottom: 15px;">
+                <div>
+                  <label>整体缩放: {{ manualAnnotation.scaleOverall.toFixed(2) }}</label>
+                  <el-slider v-model="manualAnnotation.scaleOverall" :min="0.1" :max="3.0" :step="0.01" @input="updateAnnotationPolyline()"></el-slider>
+                </div>
+                <div>
+                  <label>横向微调: {{ manualAnnotation.scaleX.toFixed(2) }}</label>
+                  <el-slider v-model="manualAnnotation.scaleX" :min="0.5" :max="2.0" :step="0.01" @input="updateAnnotationPolyline()"></el-slider>
+                </div>
+                <div>
+                  <label>纵向微调: {{ manualAnnotation.scaleY.toFixed(2) }}</label>
+                  <el-slider v-model="manualAnnotation.scaleY" :min="0.5" :max="2.0" :step="0.01" @input="updateAnnotationPolyline()"></el-slider>
+                </div>
+              </div>
+
+              <!-- 旋转控制 -->
+              <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 12px;">
+                <label style="min-width: 80px; font-size: 13px;">旋转角度:</label>
+                <el-slider v-model="manualAnnotation.rotationAngle" :min="-180" :max="180" :step="0.5" style="flex: 1;" @input="applyRotation()"></el-slider>
+                <el-input-number v-model="manualAnnotation.rotationAngle" :min="-180" :max="180" :step="0.5" :precision="1" size="small" style="width: 100px;" @change="applyRotation()"></el-input-number>
+                <span style="font-size: 12px; color: #666;">°</span>
+                <el-button size="small" @click="manualAnnotation.rotationAngle = 0; applyRotation()">重置</el-button>
+              </div>
+
+              <!-- 参考点校准 -->
+              <div style="margin-bottom: 12px;">
+                <h5 style="margin: 0 0 8px 0;">参考点校准（输入路径经过的已知经纬度）</h5>
+                <div style="display: flex; gap: 8px; align-items: center;">
+                  <el-input v-model="manualAnnotation.refInput.lng" placeholder="经度" size="small" style="width: 120px;"></el-input>
+                  <el-input v-model="manualAnnotation.refInput.lat" placeholder="纬度" size="small" style="width: 120px;"></el-input>
+                  <el-button size="small" @click="addReferencePoint" :disabled="manualAnnotation.markingMode">添加</el-button>
+                  <el-upload action="" :before-upload="importReferenceCSV" accept=".csv" :show-file-list="false" style="display: inline-block;">
+                    <el-button size="small">导入CSV</el-button>
+                  </el-upload>
+                  <el-button size="small" type="warning" @click="autoCalibrate" :loading="manualAnnotation.isCalibrating" :disabled="manualAnnotation.referencePoints.length === 0">自动校准</el-button>
+                  <el-button size="small" type="danger" @click="reversePathDirection" :disabled="!manualAnnotation.curvePathPixels || manualAnnotation.curvePathPixels.length === 0" title="当链路方向完全相反时使用，将翻转整条路径的走向">翻转路径方向</el-button>
+                </div>
+                <!-- 选点模式提示 -->
+                <div v-if="manualAnnotation.markingMode" style="margin-top: 8px; padding: 8px; background: #fdf6ec; border: 1px solid #e6a23c; border-radius: 4px; display: flex; align-items: center; gap: 8px;">
+                  <i class="fas fa-crosshairs" style="color: #e6a23c;"></i>
+                  <span style="color: #e6a23c; font-size: 13px;">请在链路（橙色线）上点击对应位置</span>
+                  <el-button size="small" type="info" @click="cancelMarkingMode">取消</el-button>
+                </div>
+                <!-- 参考点列表 -->
+                <div v-if="manualAnnotation.referencePoints.length > 0" style="margin-top: 8px;">
+                  <el-tag v-for="(rp, idx) in manualAnnotation.referencePoints" :key="idx" closable @close="removeReferencePoint(idx)" style="margin: 2px;">
+                    ({{ rp.lng.toFixed(4) }}, {{ rp.lat.toFixed(4) }}){{ rp.pixelIndex !== undefined ? ' → 点#' + rp.pixelIndex : '' }}
+                  </el-tag>
+                </div>
+              </div>
+
+              <!-- 操作按钮 -->
+              <div style="display: flex; gap: 10px;">
+                <el-button type="primary" @click="confirmAnnotation">确认校正</el-button>
+                <el-button @click="cancelAnnotation">取消</el-button>
+              </div>
+            </div>
+
+            <div class="path-table">
+              <h3><i class="fas fa-chart-line"></i> 计算路径</h3>
+              <el-table
+                :data="paths"
+                style="width: 100%"
+                border
+                stripe
+                :key="JSON.stringify(paths)">
+                <el-table-column
+                  prop="name"
+                  label="路径名称">
+                </el-table-column>
+                <el-table-column
+                  prop="length"
+                  label="路径长度 (km)">
+                  <template #default="scope">
+                    {{ scope.row.length ? scope.row.length.toFixed(3) : 'N/A' }}
+                  </template>
+                </el-table-column>
+                <el-table-column
+                  prop="sagnacEffect"
+                  label="萨格纳克效应 (s)">
+                  <template #default="scope">
+                    <el-tooltip v-if="scope.row.sagnacEffect === null || scope.row.sagnacEffect === undefined" 
+                      content="请先计算萨格纳克效应" 
+                      placement="top">
+                      <span style="color: #909399;">N/A</span>
+                    </el-tooltip>
+                    <span v-else>{{ scope.row.sagnacEffect.toExponential(6) }}</span>
+                  </template>
+                </el-table-column>
+                <el-table-column
+                  prop="sagnacDirection"
+                  label="方向"
+                  width="100">
+                  <template #default="scope">
+                    <el-tooltip v-if="!scope.row.sagnacDirection || scope.row.sagnacDirection === 'N/A'" 
+                      content="请先计算萨格纳克效应" 
+                      placement="top">
+                      <span style="color: #909399;">N/A</span>
+                    </el-tooltip>
+                    <span v-else-if="scope.row.sagnacDirection === 'east'" style="color: #67C23A;">东</span>
+                    <span v-else-if="scope.row.sagnacDirection === 'west'" style="color: #F56C6C;">西</span>
+                    <span v-else>{{ scope.row.sagnacDirection }}</span>
+                  </template>
+                </el-table-column>
+                <el-table-column
+                  prop="sagnacArea"
+                  label="面积S(m²)"
+                  width="160">
+                  <template #default="scope">
+                    <el-tooltip v-if="scope.row.sagnacArea === null || scope.row.sagnacArea === undefined" 
+                      content="请先计算萨格纳克效应" 
+                      placement="top">
+                      <span style="color: #909399;">N/A</span>
+                    </el-tooltip>
+                    <span v-else>{{ typeof scope.row.sagnacArea === 'number' ? scope.row.sagnacArea.toExponential(6) : 'N/A' }}</span>
+                  </template>
+                </el-table-column>
+                <el-table-column
+                  prop="sagnacAlpha"
+                  label="Alpha值"
+                  width="120">
+                  <template #default="scope">
+                    <el-tooltip v-if="scope.row.sagnacAlpha === null || scope.row.sagnacAlpha === undefined" 
+                      content="请先计算萨格纳克效应" 
+                      placement="top">
+                      <span style="color: #909399;">N/A</span>
+                    </el-tooltip>
+                    <span v-else>{{ typeof scope.row.sagnacAlpha === 'number' ? scope.row.sagnacAlpha.toFixed(10) : 'N/A' }}</span>
+                  </template>
+                </el-table-column>
+                <el-table-column
+                  prop="sagnacBound"
+                  label="萨格纳克边界值 (s)">
+                  <template #default="scope">
+                    <el-tooltip v-if="scope.row.sagnacBound === null || scope.row.sagnacBound === undefined" 
+                      content="请先计算萨格纳克效应" 
+                      placement="top">
+                      <span style="color: #909399;">N/A</span>
+                    </el-tooltip>
+                    <el-tooltip v-else-if="typeof scope.row.sagnacBound === 'object' && scope.row.sagnacBound.error" 
+                      :content="'计算边界值出错: ' + scope.row.sagnacBound.error" 
+                      placement="top">
+                      <span style="color: #F56C6C;">错误</span>
+                    </el-tooltip>
+                    <span v-else-if="typeof scope.row.sagnacBound === 'number'">
+                      ±{{ scope.row.sagnacBound.toExponential(6) }}
+                    </span>
+                    <span v-else>{{ JSON.stringify(scope.row.sagnacBound) }}</span>
+                  </template>
+                </el-table-column>
+                <el-table-column
+                  prop="hasDEM"
+                  label="DEM"
+                  width="60">
+                  <template #default="scope">
+                    <span v-if="scope.row.hasDEM" style="color: #67C23A;">有</span>
+                    <span v-else style="color: #909399;">无</span>
+                  </template>
+                </el-table-column>
+                <el-table-column
+                  prop="mcStdPs"
+                  label="不确定度(ps)">
+                  <template #default="scope">
+                    <el-tooltip v-if="scope.row.mcStdPs === null || scope.row.mcStdPs === undefined"
+                      content="Monte Carlo分析未完成"
+                      placement="top">
+                      <span style="color: #909399;">N/A</span>
+                    </el-tooltip>
+                    <span v-else>±{{ scope.row.mcStdPs.toFixed(5) }}</span>
+                  </template>
+                </el-table-column>
+                <el-table-column
+                  label="操作"
+                  width="150"
+                  align="center">
+                  <template #default="scope">
+                    <el-button
+                      v-if="paths[scope.$index]?.metadata?.source !== 'manual_annotation'"
+                      size="small"
+                      type="primary"
+                      @click="editPath(scope.$index)"
+                      circle>
+                      <i class="fas fa-edit"></i>
+                    </el-button>
+                    <el-button
+                      size="small"
+                      type="danger"
+                      @click="deletePath(scope.$index)"
+                      circle>
+                      <i class="fas fa-trash"></i>
+                    </el-button>
+                  </template>
+                </el-table-column>
+              </el-table>
+            </div>
+          </el-tab-pane>
+          
+          <el-tab-pane label="图片上传" name="upload">
+            <template #label>
+              <span><i class="fas fa-images"></i> 图片上传</span>
+            </template>
+            
+            <div class="upload-container">
+              <h3><i class="fas fa-camera"></i> 图片上传与OCR处理
+                <span class="image-counter">{{uploadedImages.length}}张图片</span>
+              </h3>
+
+              <!-- 文件上传区域 -->
+              <div class="image-upload-area" @click="$refs.imageInput.click()" style="
+                border: 2px dashed #ccc;
+                padding: 20px;
+                text-align: center;
+                border-radius: 5px;
+                cursor: pointer;
+                margin-bottom: 15px;
+              ">
+                <i class="fas fa-cloud-upload-alt" style="font-size: 24px; color: #666;"></i>
+                <p>点击上传图像文件（支持多选）</p>
+                <input
+                  ref="imageInput"
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  style="display: none;"
+                  @change="handleMultiImageUpload">
+              </div>
+
+              <!-- 当前选中图片信息 -->
+              <div v-if="selectedImageIndex >= 0" class="selected-image-info" style="
+                background: #e8f5e8;
+                border: 1px solid #4CAF50;
+                border-radius: 5px;
+                padding: 10px;
+                margin-bottom: 10px;
+              ">
+                <strong>当前选中图片:</strong> {{uploadedImages[selectedImageIndex]?.name}}
+                <el-button size="small" type="primary" @click="processSelectedImage" style="margin-left: 10px;">
+                  识别此图片
+                </el-button>
+              </div>
+
+              <!-- 图片画廊 -->
+              <div class="image-gallery" style="
+                display: grid;
+                grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+                gap: 15px;
+                margin-bottom: 15px;
+              " v-if="uploadedImages.length > 0">
+                <div
+                  v-for="(image, index) in uploadedImages"
+                  :key="image.id"
+                  class="image-item"
+                  :class="{ selected: index === selectedImageIndex }"
+                  @click="selectImage(index)"
+                  style="
+                    position: relative;
+                    border: 3px solid transparent;
+                    border-radius: 8px;
+                    overflow: hidden;
+                    cursor: pointer;
+                    transition: all 0.3s ease;
+                  "
+                  :style="{
+                    borderColor: index === selectedImageIndex ? '#4CAF50' : 'transparent',
+                    boxShadow: index === selectedImageIndex ? '0 0 0 2px #4CAF50' : 'none'
+                  }">
+                  <img
+                    :src="image.url"
+                    :alt="image.name"
+                    style="
+                      width: 100%;
+                      height: 120px;
+                      object-fit: cover;
+                      display: block;
+                    ">
+                  <div class="image-controls" style="
+                    position: absolute;
+                    top: 5px;
+                    right: 5px;
+                    display: flex;
+                    gap: 5px;
+                  ">
+                    <button
+                      @click.stop="selectImage(index)"
+                      style="
+                        width: 20px;
+                        height: 20px;
+                        border-radius: 50%;
+                        border: none;
+                        cursor: pointer;
+                        font-size: 10px;
+                        background: #4CAF50;
+                        color: white;
+                      ">✓</button>
+                    <button
+                      @click.stop="removeImage(index)"
+                      style="
+                        width: 20px;
+                        height: 20px;
+                        border-radius: 50%;
+                        border: none;
+                        cursor: pointer;
+                        font-size: 10px;
+                        background: #f44336;
+                        color: white;
+                      ">×</button>
+                  </div>
+                  <div class="image-info" style="
+                    position: absolute;
+                    bottom: 0;
+                    left: 0;
+                    right: 0;
+                    background: rgba(0,0,0,0.7);
+                    color: white;
+                    padding: 3px;
+                    font-size: 10px;
+                    text-align: center;
+                  ">
+                    {{image.name}} ({{(image.size / 1024).toFixed(1)}}KB)
+                    {{image.processed ? ' - 已处理' : ''}}
+                    {{image.pathAnnotation?.confirmed ? ' - 已选路' : ''}}
+                  </div>
+                </div>
+              </div>
+
+              <!-- 批量操作按钮 -->
+              <div v-if="uploadedImages.length > 0" style="margin-bottom: 15px;">
+                <el-button size="small" type="primary" @click="processAllImages">
+                  <i class="fas fa-magic"></i> 批量OCR识别
+                </el-button>
+                <el-button size="small" type="danger" @click="clearAllImages">
+                  <i class="fas fa-trash"></i> 清空所有图片
+                </el-button>
+              </div>
+
+              <!-- OCR控制区域 -->
+              <div class="ocr-controls" style="margin-top: 15px;">
+                <h4><i class="fas fa-eye"></i> OCR文字识别</h4>
+
+                <!-- 连接状态指示器 -->
+                <div class="ocr-status" style="margin-bottom: 10px;">
+                  <el-tag v-if="ocrConnected" type="success">
+                    <i class="fas fa-plug"></i> OCR服务已连接
+                  </el-tag>
+                  <el-tag v-else type="danger">
+                    <i class="fas fa-unlink"></i> OCR服务未连接
+                  </el-tag>
+
+                  <!-- OCR数据源显示 -->
+                  <el-tag v-if="ocrDataSource" type="info" style="margin-left: 10px;">
+                    <i class="fas fa-database"></i> {{ ocrDataSource }}
+                  </el-tag>
+
+                  <!-- OCR队列状态显示 -->
+                  <el-tag v-if="ocrQueue.length > 0 || ocrQueueProcessing" type="warning" style="margin-left: 10px;">
+                    <i class="fas fa-tasks"></i> 队列: {{ ocrQueue.length }}个待处理
+                  </el-tag>
+                  <el-tag v-if="ocrQueueStats.total > 0" type="success" style="margin-left: 10px;">
+                    <i class="fas fa-chart-line"></i> {{ ocrQueueStats.completed }}/{{ ocrQueueStats.total }} 完成
+                  </el-tag>
+                </div>
+
+                <!-- 已知站点设置：链路端点与普通已知站点分开管理 -->
+                <div style="margin-top: 10px; padding: 10px; background: #f5f7fa; border-radius: 4px;">
+                  <div style="font-size: 13px; font-weight: bold; color: #303133; margin-bottom: 8px;">
+                    <i class="fas fa-map-marked-alt"></i> 已知站点设置
+                  </div>
+
+                  <!-- 链路起终点：用于链路中间点、端点映射和OCR定位 -->
+                  <div style="padding: 8px; background: #ecf5ff; border: 1px solid #b3d8ff; border-radius: 4px; margin-bottom: 10px;">
+                    <div style="display: flex; align-items: center; margin-bottom: 6px;">
+                      <el-switch v-model="pathEndpointsEnabled" size="small" style="margin-right: 8px;"></el-switch>
+                      <span style="font-size: 13px; color: #409eff; font-weight: bold;">链路起终点（用于中间点计算和OCR定位）</span>
+                    </div>
+                    <div v-if="pathEndpointsEnabled">
+                      <div style="display: grid; grid-template-columns: 54px minmax(90px, 1fr) minmax(110px, 1fr) minmax(110px, 1fr); gap: 6px; align-items: center; margin-bottom: 6px;">
+                        <el-tag type="success" size="small">起点</el-tag>
+                        <el-input v-model="pathEndpoints.start.name" placeholder="起点名称" size="small"></el-input>
+                        <el-input v-model="pathEndpoints.start.lng" placeholder="起点经度" size="small"></el-input>
+                        <el-input v-model="pathEndpoints.start.lat" placeholder="起点纬度" size="small"></el-input>
+                      </div>
+                      <div style="display: grid; grid-template-columns: 54px minmax(90px, 1fr) minmax(110px, 1fr) minmax(110px, 1fr); gap: 6px; align-items: center; margin-bottom: 6px;">
+                        <el-tag type="danger" size="small">终点</el-tag>
+                        <el-input v-model="pathEndpoints.end.name" placeholder="终点名称" size="small"></el-input>
+                        <el-input v-model="pathEndpoints.end.lng" placeholder="终点经度" size="small"></el-input>
+                        <el-input v-model="pathEndpoints.end.lat" placeholder="终点纬度" size="small"></el-input>
+                      </div>
+                      <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                        <el-button size="small" type="primary" text @click="swapPathEndpoints">
+                          <i class="fas fa-exchange-alt"></i> 交换起终点
+                        </el-button>
+                        <el-button size="small" type="warning" text @click="clearPathEndpoints">清空起终点</el-button>
+                        <el-button
+                          size="small"
+                          type="success"
+                          :disabled="selectedImageIndex < 0"
+                          @click="openPathAnnotationDialog()">
+                          <i class="fas fa-mouse-pointer"></i> 在图片上标注起终点
+                        </el-button>
+                        <el-button
+                          v-if="selectedImageIndex >= 0 && uploadedImages[selectedImageIndex]?.pathAnnotation"
+                          size="small"
+                          type="danger"
+                          text
+                          @click="clearSelectedPathAnnotation">
+                          清除当前图片标注
+                        </el-button>
+                        <el-tag
+                          v-if="selectedImageIndex >= 0"
+                          :type="uploadedImages[selectedImageIndex]?.pathAnnotation?.confirmed ? 'success' : 'info'"
+                          size="small">
+                          {{ uploadedImages[selectedImageIndex]?.pathAnnotation?.confirmed ? '当前图片已确认选路' : '当前图片未标注' }}
+                        </el-tag>
+                        <span style="font-size: 12px; color: #909399;">经纬度用于OCR定位和地图首尾约束；图片点击用于从分叉红色链路中选择目标支路。</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- 非起终点站点：仅用于辅助OCR地名定位，不参与端点推断 -->
+                  <div style="padding: 8px; background: #fdf6ec; border: 1px solid #f5dab1; border-radius: 4px;">
+                    <div style="display: flex; align-items: center; margin-bottom: 6px;">
+                      <el-switch v-model="knownStationsEnabled" size="small" style="margin-right: 8px;"></el-switch>
+                      <span style="font-size: 13px; color: #e6a23c; font-weight: bold;">非起终点已知站点（辅助OCR定位）</span>
+                      <el-tag v-if="knownStations.length" type="warning" size="small" style="margin-left: 8px;">{{ knownStations.length }}个</el-tag>
+                    </div>
+                    <div v-if="knownStationsEnabled">
+                      <div style="display: flex; gap: 6px; margin-bottom: 6px;">
+                        <el-input v-model="knownStationInput.name" placeholder="输入非起终点站点名称" size="small" style="flex: 1;" @keyup.enter="searchKnownStation"></el-input>
+                        <el-button size="small" type="primary" @click="searchKnownStation">查询</el-button>
+                      </div>
+                      <div style="display: flex; gap: 6px; margin-bottom: 6px;">
+                        <el-input v-model="knownStationInput.lng" placeholder="经度" size="small" style="flex: 1;"></el-input>
+                        <el-input v-model="knownStationInput.lat" placeholder="纬度" size="small" style="flex: 1;"></el-input>
+                        <el-button size="small" type="success" @click="addKnownStation">添加</el-button>
+                      </div>
+                      <div v-if="knownStationResults.length" style="max-height: 150px; overflow-y: auto; border: 1px solid #e4e7ed; border-radius: 4px; margin-bottom: 6px; background: #fff;">
+                        <div v-for="item in knownStationResults" :key="item.name + item.lng"
+                          @click="selectKnownStation(item)"
+                          style="padding: 6px 10px; cursor: pointer; font-size: 12px; border-bottom: 1px solid #f0f0f0;"
+                          onmouseover="this.style.background='#ecf5ff'" onmouseout="this.style.background=''">
+                          {{ item.name }} <span style="color: #909399;">({{ item.lng }}, {{ item.lat }})</span>
+                        </div>
+                      </div>
+                      <div v-if="knownStations.length" style="margin-bottom: 6px;">
+                        <div v-for="(station, idx) in knownStations" :key="idx"
+                          style="display: flex; align-items: center; justify-content: space-between; padding: 4px 8px; margin-bottom: 2px; background: #fff; border: 1px solid #e4e7ed; border-radius: 3px; font-size: 12px;">
+                          <span><i class="fas fa-map-pin" style="color: #e6a23c; margin-right: 4px;"></i>{{ station.name }} ({{ station.lng }}, {{ station.lat }})</span>
+                          <el-button size="small" type="danger" text @click="removeKnownStation(idx)" style="padding: 2px 6px; min-height: auto;"><i class="fas fa-times"></i></el-button>
+                        </div>
+                        <el-button size="small" type="warning" text @click="clearKnownStations" style="font-size: 12px;">清空普通站点</el-button>
+                      </div>
+                      <div style="font-size: 12px; color: #909399;">这些站点不会被当作链路起点或终点，数量不受限制。</div>
+                    </div>
+                  </div>
+                </div>
+                <!-- OCR处理按钮 -->
+                <el-button
+                  type="primary"
+                  @click="processSelectedImage"
+                  :disabled="selectedImageIndex < 0 || !ocrConnected || ocrQueueProcessing"
+                  :loading="ocrQueueProcessing">
+                  <i class="fas fa-magic"></i>
+                  {{ ocrQueueProcessing ? '队列处理中...' : (selectedImageIndex >= 0 ? '添加到队列' : '请先选择图片') }}
+                </el-button>
+
+                <el-button
+                  type="info"
+                  @click="resetOCRState"
+                  :disabled="ocrQueueProcessing">
+                  <i class="fas fa-redo"></i> 重置
+                </el-button>
+              </div>
+
+              <!-- OCR结果显示区域 -->
+              <div v-if="ocrResults || ocrError" class="ocr-results" style="margin-top: 20px;">
+                <h4><i class="fas fa-clipboard-list"></i> OCR识别结果</h4>
+
+                <!-- 错误信息 -->
+                <el-alert
+                  v-if="ocrError"
+                  :title="ocrError"
+                  type="error"
+                  :closable="false"
+                  style="margin-bottom: 10px;">
+                </el-alert>
+
+                <!-- 成功结果 -->
+                <div v-if="ocrResults" class="ocr-success-results">
+                  <el-card shadow="hover">
+                    <div slot="header" class="clearfix">
+                      <span><i class="fas fa-check-circle" style="color: #67C23A;"></i> 识别成功</span>
+                    </div>
+
+                    <!-- 识别的文本内容 -->
+                    <div v-if="ocrResults.text" class="ocr-text">
+                      <h5>识别文本:</h5>
+                      <el-input
+                        type="textarea"
+                        :value="ocrResults.text"
+                        :rows="6"
+                        readonly
+                        resize="none">
+                      </el-input>
+                    </div>
+
+                    <!-- 其他识别信息 -->
+                    <div v-if="ocrResults.confidence" class="ocr-meta" style="margin-top: 10px;">
+                      <p><strong>置信度:</strong> {{ (ocrResults.confidence * 100).toFixed(1) }}%</p>
+                    </div>
+
+                    <!-- 处理时间 -->
+                    <div v-if="ocrResults.processing_time" class="ocr-meta">
+                      <p><strong>处理时间:</strong> {{ ocrResults.processing_time }}ms</p>
+                    </div>
+
+                    <!-- 地理坐标信息 -->
+                    <div v-if="ocrResults.map_lat && ocrResults.map_lng" class="ocr-coordinates" style="margin-top: 15px; padding: 15px; background-color: #f0f9ff; border-left: 4px solid #409eff; border-radius: 4px;">
+                      <h5 style="margin: 0 0 10px 0; color: #409eff;"><i class="fas fa-map-marker-alt"></i> 地理坐标信息</h5>
+                      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                        <div>
+                          <strong>纬度 (Latitude):</strong>
+                          <div style="font-size: 16px; font-weight: bold; color: #67C23A;">{{ ocrResults.map_lat }}°</div>
+                        </div>
+                        <div>
+                          <strong>经度 (Longitude):</strong>
+                          <div style="font-size: 16px; font-weight: bold; color: #67C23A;">{{ ocrResults.map_lng }}°</div>
+                        </div>
+                      </div>
+                      <div v-if="ocrResults.location_name" style="margin-top: 10px;">
+                        <strong>地点名称:</strong> <span style="color: #409eff;">{{ ocrResults.location_name }}</span>
+                      </div>
+                    </div>
+
+                    <!-- 链路起终点按50%插值得到的中间坐标 -->
+                    <div v-if="ocrResults.endpoint_midpoint_lnglat" class="ocr-coordinates" style="margin-top: 15px; padding: 15px; background-color: #f0f9ff; border-left: 4px solid #67c23a; border-radius: 4px;">
+                      <h5 style="margin: 0 0 10px 0; color: #67c23a;"><i class="fas fa-route"></i> 起终点中间坐标</h5>
+                      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                        <div>
+                          <strong>纬度 (Latitude):</strong>
+                          <div style="font-size: 16px; font-weight: bold; color: #67C23A;">{{ ocrResults.endpoint_midpoint_lnglat[1] }}°</div>
+                        </div>
+                        <div>
+                          <strong>经度 (Longitude):</strong>
+                          <div style="font-size: 16px; font-weight: bold; color: #67C23A;">{{ ocrResults.endpoint_midpoint_lnglat[0] }}°</div>
+                        </div>
+                      </div>
+                      <div v-if="ocrResults.endpoint_midpoint && ocrResults.endpoint_midpoint.endpoint_distance_m !== undefined" style="margin-top: 10px;">
+                        <strong>起终点距离:</strong>
+                        <span>{{ ocrResults.endpoint_midpoint.endpoint_distance_m }} 米</span>
+                      </div>
+                      <div v-if="ocrResults.path_midpoint_pixel" style="margin-top: 6px;">
+                        <strong>OCR路径50%像素:</strong>
+                        <span>({{ ocrResults.path_midpoint_pixel[0] }}, {{ ocrResults.path_midpoint_pixel[1] }})</span>
+                      </div>
+                      <div v-if="ocrResults.endpoint_midpoint && ocrResults.endpoint_midpoint.is_closed_path" style="margin-top: 8px; color: #e6a23c; font-size: 12px;">
+                        起点和终点重合，当前坐标是共同端点；真实往返路径的50%位置需要根据完整地理链路计算。
+                      </div>
+                      <div v-else style="margin-top: 8px; color: #909399; font-size: 12px;">
+                        该经纬度仅由链路起点和终点按50%插值得到，不依赖OCR路径是否提取成功。
+                      </div>
+                    </div>
+
+                    <!-- 电子地图显示 -->
+                    <div class="ocr-map" style="margin-top: 15px; padding: 15px; background-color: #f5f5f5; border-left: 4px solid #67C23A; border-radius: 4px;">
+                      <h5 style="margin: 0 0 10px 0; color: #67C23A;"><i class="fas fa-map"></i> 电子地图</h5>
+
+                      <!-- 加载中状态 -->
+                      <div v-if="screenshotLoading" class="screenshot-loading" style="
+                        display: flex;
+                        flex-direction: column;
+                        align-items: center;
+                        justify-content: center;
+                        padding: 40px 20px;
+                        color: #409eff;
+                      ">
+                        <el-icon class="is-loading" style="font-size: 32px; margin-bottom: 10px;">
+                          <Loading />
+                        </el-icon>
+                        <span style="font-size: 14px;">截图生成中...</span>
+                      </div>
+
+                      <!-- 截图显示 -->
+                      <img v-else-if="ocrResults.map_image"
+                           :src="ocrResults.map_image"
+                           class="map-screenshot-img"
+                           style="width: 100%; max-width: 768px; border: 1px solid #ddd; border-radius: 4px;"
+                           alt="地区电子地图">
+
+                      <!-- 加载失败提示 -->
+                      <div v-else class="screenshot-error" style="
+                        display: flex;
+                        flex-direction: column;
+                        align-items: center;
+                        justify-content: center;
+                        padding: 40px 20px;
+                        color: #e6a23c;
+                      ">
+                        <el-icon style="font-size: 32px; margin-bottom: 10px;">
+                          <WarningFilled />
+                        </el-icon>
+                        <span style="font-size: 14px;">截图暂不可用</span>
+                      </div>
+                    </div>
+
+                    <!-- ⭐ 新增: 处理后图片显示 (HSV颜色分离结果) -->
+                    <div v-if="ocrResults.processed_image" class="ocr-processed-image" style="margin-top: 15px; padding: 15px; background-color: #fff7e6; border-left: 4px solid #e6a23c; border-radius: 4px;">
+                      <h5 style="margin: 0 0 10px 0; color: #e6a23c;"><i class="fas fa-image"></i> 处理后图片 (路径提取结果)</h5>
+                      <div class="processed-image-container" style="text-align: center;">
+                        <img
+                          :src="ocrResults.processed_image"
+                          alt="HSV颜色分离后的路径图"
+                          class="processed-image"
+                          style="width: 100%; max-width: 400px; border: 1px solid #ddd; border-radius: 4px; box-shadow: 0 2px 8px rgba(0,0,0,0.1); background: white; padding: 5px;">
+                        <p class="image-info" style="color: #666; font-size: 12px; margin-top: 8px;">
+                          路径点数: <strong>{{ ocrResults.curve_path.length }}</strong> 个 |
+                          图像尺寸: <strong>{{ ocrResults.image_shape[0] }}×{{ ocrResults.image_shape[1] }}</strong>
+                        </p>
+                        <p style="color: #909399; font-size: 11px; margin-top: 5px;">
+                          ℹ️ 此图为HSV颜色分离算法提取的红色路径(黑白二值图)
+                        </p>
+                      </div>
+                    </div>
+
+                    <!-- 提取的地名列表 -->
+                    <div v-if="ocrResults.extracted_places && ocrResults.extracted_places.length > 0" class="ocr-places" style="margin-top: 15px;">
+                      <h5><i class="fas fa-map-signs"></i> 提取的地名</h5>
+                      <el-table :data="ocrResults.extracted_places" size="small" style="width: 100%;">
+                        <el-table-column prop="name" label="地名" width="120"></el-table-column>
+                        <el-table-column prop="lat" label="纬度" width="100">
+                          <template #default="scope">
+                            <span style="color: #67C23A; font-weight: bold;">{{ scope.row.lat }}°</span>
+                          </template>
+                        </el-table-column>
+                        <el-table-column prop="lng" label="经度" width="100">
+                          <template #default="scope">
+                            <span style="color: #67C23A; font-weight: bold;">{{ scope.row.lng }}°</span>
+                          </template>
+                        </el-table-column>
+                      </el-table>
+                    </div>
+                  </el-card>
+                </div>
+              </div>
+            </div>
+          </el-tab-pane>
+          
+          <el-tab-pane label="MongoDB数据" name="mongodb">
+            <div class="mongodb-tab">
+              <h3>瓦片数据查询结果</h3>
+              <div v-if="tileData.length > 0" class="tile-info">
+                <div v-for="(tile, index) in tileData" :key="index" class="tile-item">
+                  <div><strong>坐标:</strong> z={{tile.z}}, x={{tile.x}}, y={{tile.y}}</div>
+                  <div v-if="tile.format"><strong>格式:</strong> {{tile.format}}</div>
+                  <div v-if="tile.size"><strong>大小:</strong> {{tile.size}} 字节</div>
+                  <div v-if="tile.lastModified"><strong>修改时间:</strong> {{new Date(tile.lastModified).toLocaleString()}}</div>
+                  <div v-if="tile.imageUrl">
+                    <img :src="tile.imageUrl" width="256" height="256" alt="瓦片图像">
+                  </div>
+                </div>
+              </div>
+              <div v-else>
+                <el-empty description="暂无数据，请先查询瓦片"></el-empty>
+              </div>
+            </div>
+          </el-tab-pane>
+        </el-tabs>
+      </el-main>
+    </el-container>
+    
+    <!-- 路径管理对话框 -->
+    <el-dialog
+      title="路径管理"
+      :visible.sync="pathDialogVisible"
+      width="80%"
+      @open="handlePathDialogOpen"
+      @close="handlePathDialogClose">
+      <div v-if="paths.length === 0">
+        <el-empty description="没有可用的路径" :image-size="100"></el-empty>
+      </div>
+      <el-table
+        v-else
+        :data="paths"
+        style="width: 100%"
+        :key="JSON.stringify(paths)">
+        <el-table-column prop="name" label="路径名称" width="180">
+          <template #default="scope">
+            <div v-if="editingPathIndex === scope.$index">
+              <el-input v-model="editingPathName" size="small"></el-input>
+              <el-button type="success" size="small" @click="savePathName">
+                <i class="fas fa-check"></i>
+              </el-button>
+              <el-button type="info" size="small" @click="cancelEditPathName">
+                <i class="fas fa-times"></i>
+              </el-button>
+            </div>
+            <span v-else>{{ scope.row.name }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="点数" width="80">
+          <template #default="scope">
+            {{ scope.row.points ? scope.row.points.length : 0 }}
+          </template>
+        </el-table-column>
+        <el-table-column prop="length" label="长度(km)" width="120">
+          <template #default="scope">
+            {{ (scope.row.length && typeof scope.row.length === 'number') ? scope.row.length.toFixed(3) : 'N/A' }}
+          </template>
+        </el-table-column>
+        <el-table-column prop="sagnacEffect" label="萨格纳克效应(s)" width="160">
+          <template #default="scope">
+            <el-tooltip v-if="scope.row.sagnacEffect === null || scope.row.sagnacEffect === undefined" 
+              content="请先计算萨格纳克效应" 
+              placement="top">
+              <span style="color: #909399;">N/A</span>
+            </el-tooltip>
+            <span v-else>{{ scope.row.sagnacEffect.toExponential(6) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="sagnacDirection" label="方向" width="100">
+          <template #default="scope">
+            <el-tooltip v-if="!scope.row.sagnacDirection || scope.row.sagnacDirection === 'N/A'" 
+              content="请先计算萨格纳克效应" 
+              placement="top">
+              <span style="color: #909399;">N/A</span>
+            </el-tooltip>
+            <span v-else-if="scope.row.sagnacDirection === 'east'" style="color: #67C23A;">东</span>
+            <span v-else-if="scope.row.sagnacDirection === 'west'" style="color: #F56C6C;">西</span>
+            <span v-else>{{ scope.row.sagnacDirection }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="sagnacArea" label="面积S(m²)" width="160">
+          <template #default="scope">
+            <el-tooltip v-if="scope.row.sagnacArea === null || scope.row.sagnacArea === undefined" 
+              content="请先计算萨格纳克效应" 
+              placement="top">
+              <span style="color: #909399;">N/A</span>
+            </el-tooltip>
+            <span v-else>{{ typeof scope.row.sagnacArea === 'number' ? scope.row.sagnacArea.toExponential(6) : 'N/A' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="sagnacAlpha" label="Alpha值" width="120">
+          <template #default="scope">
+            <el-tooltip v-if="scope.row.sagnacAlpha === null || scope.row.sagnacAlpha === undefined" 
+              content="请先计算萨格纳克效应" 
+              placement="top">
+              <span style="color: #909399;">N/A</span>
+            </el-tooltip>
+            <span v-else>{{ typeof scope.row.sagnacAlpha === 'number' ? scope.row.sagnacAlpha.toFixed(10) : 'N/A' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="sagnacBound" label="边界值(s)" width="160">
+          <template #default="scope">
+            <el-tooltip v-if="scope.row.sagnacBound === null || scope.row.sagnacBound === undefined" 
+              content="请先计算萨格纳克效应" 
+              placement="top">
+              <span style="color: #909399;">N/A</span>
+            </el-tooltip>
+            <el-tooltip v-else-if="typeof scope.row.sagnacBound === 'object' && scope.row.sagnacBound.error" 
+              :content="'计算边界值出错: ' + scope.row.sagnacBound.error" 
+              placement="top">
+              <span style="color: #F56C6C;">错误</span>
+            </el-tooltip>
+            <span v-else-if="typeof scope.row.sagnacBound === 'number'">
+              ±{{ scope.row.sagnacBound.toExponential(6) }}
+            </span>
+            <span v-else>{{ JSON.stringify(scope.row.sagnacBound) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="hasDEM" label="DEM" width="70">
+          <template #default="scope">
+            <span v-if="scope.row.hasDEM" style="color: #67C23A;">有</span>
+            <span v-else style="color: #909399;">无</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="mcStdPs" label="不确定度(ps)" width="140">
+          <template #default="scope">
+            <el-tooltip v-if="scope.row.mcStdPs === null || scope.row.mcStdPs === undefined"
+              content="Monte Carlo分析未完成"
+              placement="top">
+              <span style="color: #909399;">N/A</span>
+            </el-tooltip>
+            <span v-else>
+              ±{{ scope.row.mcStdPs.toFixed(5) }}
+            </span>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作">
+          <template #default="scope">
+            <el-button
+              size="small"
+              @click="editPathName(scope.$index)"
+              :disabled="isPathManagementMode">
+              <i class="fas fa-edit"></i> 重命名
+            </el-button>
+            <el-button
+              size="small"
+              type="primary"
+              @click="viewPathOnMap(scope.$index)"
+              :disabled="isPathManagementMode">
+              <i class="fas fa-eye"></i> 查看
+            </el-button>
+            <el-button
+              v-if="!isPathManagementMode && paths[scope.$index]?.metadata?.source !== 'manual_annotation'"
+              size="small"
+              type="warning"
+              @click="editPath(scope.$index)">
+              <i class="fas fa-edit"></i> 选择编辑
+            </el-button>
+            <el-button
+              v-if="isPathManagementMode && paths[scope.$index]?.metadata?.source !== 'manual_annotation'"
+              size="small"
+              :type="selectedPathIndex === scope.$index ? 'success' : 'warning'"
+              @click="selectPathForEdit(scope.$index)">
+              <i class="fas fa-hand-pointer"></i>
+              {{ selectedPathIndex === scope.$index ? '当前编辑' : '选择' }}
+            </el-button>
+            <el-button
+              size="small"
+              type="success"
+              @click="recalculateSagnac(scope.$index)"
+              :disabled="isPathManagementMode">
+              <i class="fas fa-sync"></i> 重算萨格纳克
+            </el-button>
+            <el-button
+              size="small"
+              type="danger"
+              @click="deletePath(scope.$index)"
+              :disabled="isPathManagementMode">
+              <i class="fas fa-trash"></i> 删除
+            </el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <template #footer>
+        <span class="dialog-footer">
+          <div v-if="isPathManagementMode" style="margin-bottom: 10px;">
+            <el-alert
+              title="路径管理编辑模式"
+              type="warning"
+              :closable="false">
+              <template #default>
+                当前编辑: {{ selectedPathIndex >= 0 ? paths[selectedPathIndex]?.name : '未选择' }}
+                <br>拖拽地图上的蓝绿色标记来编辑路径点
+              </template>
+            </el-alert>
+            <div style="margin-top: 10px;">
+              <el-button type="success" @click="exitPathManagement">
+                <i class="fas fa-check"></i> 完成编辑
+              </el-button>
+            </div>
+          </div>
+          <el-button @click="pathDialogVisible = false">关闭</el-button>
+        </span>
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="pathAnnotationDialog.visible"
+      title="在原图片上标注红色链路起点和终点"
+      width="92%"
+      top="4vh"
+      :close-on-click-modal="false"
+      @opened="drawPathAnnotationCanvas">
+      <div style="display: grid; grid-template-columns: minmax(0, 1fr) 310px; gap: 16px; align-items: start;">
+        <div style="background: #202124; border-radius: 6px; padding: 10px; overflow: auto; max-height: 72vh;">
+          <div style="position: relative; width: fit-content; max-width: 100%; margin: 0 auto; line-height: 0;">
+            <img
+              ref="pathAnnotationImage"
+              :src="getPathAnnotationImage()?.url"
+              alt="待标注链路图片"
+              @load="drawPathAnnotationCanvas"
+              style="display: block; max-width: 100%; max-height: 68vh; width: auto; height: auto; user-select: none;">
+            <canvas
+              ref="pathAnnotationCanvas"
+              @click="handlePathAnnotationClick"
+              style="position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair;"></canvas>
+          </div>
+        </div>
+
+        <div style="font-size: 13px;">
+          <el-alert
+            title="操作说明"
+            type="info"
+            :closable="false"
+            style="margin-bottom: 12px;">
+            <template #default>
+              先选择“标记起点”并点击红线，再选择“标记终点”并点击红线。点击“预览所选路径”后，系统会吸附到红色骨架并只保留两点之间的支路。
+            </template>
+          </el-alert>
+
+          <div style="padding: 10px; background: #f5f7fa; border-radius: 4px; margin-bottom: 10px;">
+            <div><strong>图片：</strong>{{ getPathAnnotationImage()?.name || '-' }}</div>
+            <div><strong>原始尺寸：</strong>{{ pathAnnotationDialog.imageWidth }} × {{ pathAnnotationDialog.imageHeight }}</div>
+            <div><strong>提取方法：</strong>{{ pathAnnotationDialog.extractionMethod || pathExtractionMethod }}</div>
+          </div>
+
+          <div v-if="pathAnnotationDialog.maskImage" style="padding: 10px; background: #111; border: 1px solid #606266; border-radius: 4px; margin-bottom: 10px;">
+            <div style="color: #fff; font-weight: 600; margin-bottom: 8px;">最近一次识别到的红色链路掩码</div>
+            <img
+              :src="pathAnnotationDialog.maskImage"
+              alt="红色链路识别掩码"
+              style="display: block; width: 100%; max-height: 260px; object-fit: contain; background: #000; border: 1px solid #444;">
+            <div v-if="pathAnnotationDialog.maskImageSize" style="color: #c0c4cc; margin-top: 6px;">
+              掩码尺寸：{{ pathAnnotationDialog.maskImageSize[0] }} × {{ pathAnnotationDialog.maskImageSize[1] }}
+            </div>
+            <a
+              :href="pathAnnotationDialog.maskImage"
+              download="latest-red-path-mask.png"
+              style="display: inline-block; margin-top: 8px; color: #67c23a; text-decoration: none;">
+              下载这张掩码图
+            </a>
+          </div>
+
+          <div style="padding: 10px; border: 1px solid #dcdfe6; border-radius: 4px; margin-bottom: 10px;">
+            <div style="margin-bottom: 6px;"><strong style="color: #2ecc71;">S 起点经纬度：</strong>{{ pathEndpoints.start.lng }}, {{ pathEndpoints.start.lat }}</div>
+            <div style="margin-bottom: 6px;"><strong>点击像素：</strong>{{ pathAnnotationDialog.startPixel || '未标记' }}</div>
+            <div><strong>吸附像素：</strong>{{ pathAnnotationDialog.startSnappedPixel || '待预览' }}</div>
+          </div>
+
+          <div style="padding: 10px; border: 1px solid #dcdfe6; border-radius: 4px; margin-bottom: 10px;">
+            <div style="margin-bottom: 6px;"><strong style="color: #3498db;">E 终点经纬度：</strong>{{ pathEndpoints.end.lng }}, {{ pathEndpoints.end.lat }}</div>
+            <div style="margin-bottom: 6px;"><strong>点击像素：</strong>{{ pathAnnotationDialog.endPixel || '未标记' }}</div>
+            <div><strong>吸附像素：</strong>{{ pathAnnotationDialog.endSnappedPixel || '待预览' }}</div>
+          </div>
+
+          <div v-if="pathAnnotationDialog.previewConfirmed" style="padding: 10px; background: #f0f9eb; border: 1px solid #b3e19d; border-radius: 4px; margin-bottom: 10px;">
+            <div><strong>选中路径：</strong>{{ pathAnnotationDialog.selectedCurvePath.length }} 个预览点</div>
+            <div><strong>分叉检测：</strong>{{ pathAnnotationDialog.hasBranch ? '检测到分叉，已按起终点选支路' : '未检测到分叉' }}</div>
+            <div v-if="pathAnnotationDialog.snapDistances">
+              <strong>吸附距离：</strong>S {{ Number(pathAnnotationDialog.snapDistances.start).toFixed(1) }}px / E {{ Number(pathAnnotationDialog.snapDistances.end).toFixed(1) }}px
+            </div>
+          </div>
+
+          <el-alert
+            v-if="pathAnnotationDialog.error"
+            :title="pathAnnotationDialog.error"
+            type="error"
+            :closable="false">
+          </el-alert>
+        </div>
+      </div>
+
+      <template #footer>
+        <div style="display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap;">
+          <el-button
+            :type="pathAnnotationDialog.mode === 'start' ? 'success' : ''"
+            @click="setPathAnnotationMode('start')">
+            标记起点 S
+          </el-button>
+          <el-button
+            :type="pathAnnotationDialog.mode === 'end' ? 'primary' : ''"
+            @click="setPathAnnotationMode('end')">
+            标记终点 E
+          </el-button>
+          <el-button type="warning" plain @click="resetPathAnnotation">重选</el-button>
+          <el-button
+            type="primary"
+            :loading="pathAnnotationDialog.loading"
+            :disabled="!pathAnnotationDialog.startPixel || !pathAnnotationDialog.endPixel"
+            @click="previewPathAnnotation">
+            预览所选路径
+          </el-button>
+          <el-button
+            type="success"
+            :disabled="!pathAnnotationDialog.previewConfirmed"
+            @click="confirmPathAnnotation">
+            确认并保存到当前图片
+          </el-button>
+          <el-button @click="pathAnnotationDialog.visible = false">取消</el-button>
+        </div>
+      </template>
+    </el-dialog>
+  </div>
+
+  <!-- CDN加载监听脚本 -->
+  <script>
+    // 创建全局加载状态跟踪器
+    window.cdnLoadStatus = {
+      vue: false,
+      elementPlus: false,
+      leaflet: false,
+      html2canvas: false,
+      mathjs: false,
+      socketio: false,
+      checkAll: function() {
+        return this.vue && this.elementPlus && this.leaflet &&
+               this.html2canvas && this.mathjs && this.socketio;
+      },
+      getStatus: function() {
+        return {
+          Vue: this.vue,
+          ElementPlus: this.elementPlus,
+          Leaflet: this.leaflet,
+          Html2Canvas: this.html2canvas,
+          MathJS: this.mathjs,
+          SocketIO: this.socketio,
+          AllReady: this.checkAll()
+        };
+      }
+    };
+  </script>
+
+  <!-- 先加载库文件 - 使用unpkg CDN -->
+  <script src="./lib/vue.global.prod.min.js"
+          onload="window.cdnLoadStatus.vue = true; console.log('✅ Vue CDN加载完成');"
+          onerror="console.error('❌ Vue CDN加载失败');"></script>
+  <script src="./lib/element-plus.min.js"
+          onload="window.cdnLoadStatus.elementPlus = true; console.log('✅ ElementPlus CDN加载完成');"
+          onerror="console.error('❌ ElementPlus CDN加载失败');"></script>
+  <script src="./lib/leaflet.min.js"
+          onload="window.cdnLoadStatus.leaflet = true; console.log('✅ Leaflet CDN加载完成');"
+          onerror="console.error('❌ Leaflet CDN加载失败');"></script>
+  <script src="./lib/html2canvas.min.js"
+          onload="window.cdnLoadStatus.html2canvas = true; console.log('✅ Html2Canvas CDN加载完成');"
+          onerror="console.error('❌ Html2Canvas CDN加载失败');"></script>
+  <script src="./lib/math.min.js"
+          onload="window.cdnLoadStatus.mathjs = true; console.log('✅ MathJS CDN加载完成');"
+          onerror="console.error('❌ MathJS CDN加载失败');"></script>
+  <script src="./lib/socket.io.min.js"
+          onload="window.cdnLoadStatus.socketio = true; console.log('✅ SocketIO CDN加载完成');"
+          onerror="console.error('❌ SocketIO CDN加载失败');"></script>
+
+  <!-- 加载API通信框架 -->
+  <script src="./api-client.js"></script>
+
+  <!-- 加载应用模块 -->
+  <script src="./picture_route.js?v=20251016_final"></script>
+  <script src="./sagnac_compute.js?v=20251016_final"></script>
+  <script src="./map.js?v=20260828_amap"></script>
+  <script src="./core/PathDisplayManager.js?v=20251016_final"></script>
+
+  <!-- 链路精度对比面板 -->
+  <script src="./components/LinkComparisonPanel.js"></script>
+
+  <!-- 加载像素坐标映射系统（放在地图模块之后） -->
+  <script src="./utils/PixelCoordinateMapper.js"></script>
+  <script src="./utils/LeafletPixelIntegration.js"></script>
+  <script src="./utils/PixelMappingTestSuite.js"></script>
+  <script src="./utils/geojson-handler.js"></script>
+  <script src="./utils/pixel-to-latlng-api.js"></script>
+
+  <!-- 引入html2canvas用于截图 -->
+  <script src="./lib/html2canvas.min.js"></script>
+
+  <!-- 地图截图功能模块（基于高德地图瓦片） -->
+  <script src="./map-screenshot.js?v=20260828_amap"></script>
+
+  <script src="./gui.js?v=20260828_preview_confirmed_path_reuse"></script>
+
+  <!-- Vue应用完全由gui.js管理 -->
+</body>
+</html>
+      setup() {
+        // 现有的状态变量...
+        const longitude = ref(116.3975);
+        const latitude = ref(39.9085);
+        const zoomLevel = ref(15);
+        const r_t = ref(1);
+        const activeTab = ref('map');
+        let map = null;
+        let currentTileLayer = null;
+        
+        // 地图源切换状态
+        const useMongoDBSource = ref(false);
+        
+        // MongoDB相关状态
+        const tileQuery = reactive({
+          z: 15,
+          x: 0,
+          y: 0
+        });
+        const tileData = ref([]);
+        
+        // MongoDB数据获取函数
+        const fetchTileData = async () => {
+          try {
+            const response = await axios.get(`http://localhost:3000/api/tile/${tileQuery.z}/${tileQuery.x}/${tileQuery.y}`, {
+              responseType: 'blob'
+            });
+            
+            if (response.status === 200) {
+              const blob = response.data;
+              const reader = new FileReader();
+              
+              reader.onloadend = () => {
+                tileData.value = [{
+                  z: tileQuery.z,
+                  x: tileQuery.x,
+                  y: tileQuery.y,
+                  format: response.headers['content-type'].split('/')[1] || 'png',
+                  size: blob.size,
+                  lastModified: new Date().toISOString(),
+                  imageUrl: reader.result
+                }];
+                
+                // 切换到MongoDB标签页
+                activeTab.value = 'mongodb';
+              };
+              
+              reader.readAsDataURL(blob);
+            }
+          } catch (error) {
+            console.error('获取瓦片数据失败:', error);
+            // 使用Element Plus的消息提示
+            ElementPlus.ElMessage.error('获取瓦片数据失败，可能该瓦片不存在');
+            tileData.value = [];
+          }
+        };
+        
+        // 获取当前视图中的瓦片
+        const fetchCurrentTiles = () => {
+          if (!map) return;
+          
+          const center = map.getCenter();
+          const zoom = map.getZoom();
+          
+          // 更新查询参数
+          tileQuery.z = Math.floor(zoom);
+          const tileCoords = latLngToTileXY(center.lat, center.lng, tileQuery.z);
+          tileQuery.x = tileCoords.x;
+          tileQuery.y = tileCoords.y;
+          
+          // 执行查询
+          fetchTileData();
+        };
+        
+        // 增加地图缩放功能
+        const zoomIn = () => {
+          if (map) {
+            map.setZoom(map.getZoom() + 1);
+          }
+        };
+        
+        const zoomOut = () => {
+          if (map) {
+            map.setZoom(map.getZoom() - 1);
+          }
+        };
+        
+        const locateMe = () => {
+          if (navigator.geolocation) {
+            navigator.geolocation.getCurrentPosition(
+              (position) => {
+                const { latitude, longitude } = position.coords;
+                map.setView([latitude, longitude], 15);
+              },
+              (error) => {
+                console.error('定位失败:', error);
+                ElementPlus.ElMessage.error('获取位置信息失败');
+              }
+            );
+          } else {
+            ElementPlus.ElMessage.error('您的浏览器不支持地理定位功能');
+          }
+        };
+
+        // 切换地图源
+        const switchMapSource = async () => {
+          if (!map) return;
+
+          // 移除当前图层
+          if (currentTileLayer) {
+            map.removeLayer(currentTileLayer);
+          }
+
+          if (useMongoDBSource.value) {
+            // 检测MBTiles服务是否可用
+            console.log('正在检测MBTiles服务（端口8001）...');
+            try {
+              const response = await fetch('http://localhost:8001/health', {
+                method: 'GET',
+                timeout: 3000
+              });
+
+              if (response.ok) {
+                const data = await response.json();
+                console.log('✅ MBTiles服务可用:', data);
+
+                // 使用本地MBTiles瓦片服务（端口8001）
+                currentTileLayer = L.tileLayer('http://localhost:8001/api/tile/{z}/{x}/{y}', {
+                  maxZoom: 13,
+                  minZoom: 4,
+                  tileSize: 256,
+                  zoomOffset: 0,
+                  attribution: '© MongoDB本地数据源',
+                  errorTileUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+P+/HgAFdQIYYwVW9AAAAABJRU5ErkJggg==', // 1x1透明图
+                  crossOrigin: true
+                }).addTo(map);
+
+                ElementPlus.ElMessage.success(`已切换到MongoDB数据源 (${data.driver}模式)`);
+
+                // 地图移动时自动更新当前瓦片信息
+                map.on('moveend', () => {
+                  if (useMongoDBSource.value) {
+                    updateCurrentTileInfo();
+                  }
+                });
+              } else {
+                throw new Error('服务响应异常');
+              }
+            } catch (error) {
+              console.error('❌ MBTiles服务不可用:', error);
+              ElementPlus.ElMessage.error('MongoDB数据源服务未启动（端口8001），请先运行: node mbtiles-simple-8001.js');
+
+              // 切换失败，恢复到在线地图
+              useMongoDBSource.value = false;
+              currentTileLayer = L.tileLayer('https://webrd02.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}', {
+                maxZoom: 18,
+                attribution: '© 高德地图'
+              }).addTo(map);
+            }
+          } else {
+            // 使用在线地图源
+            console.log('✅ 切换到在线地图源（高德地图）');
+            currentTileLayer = L.tileLayer('https://webrd02.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}', {
+              maxZoom: 18,
+              attribution: '© 高德地图'
+            }).addTo(map);
+
+            ElementPlus.ElMessage.success('已切换到在线地图源');
+
+            // 移除地图移动事件
+            map.off('moveend');
+          }
+        };
+        
+        // 更新当前瓦片信息
+        const updateCurrentTileInfo = () => {
+          if (!map) return;
+          
+          const center = map.getCenter();
+          const zoom = map.getZoom();
+          
+          // 更新查询参数
+          tileQuery.z = Math.floor(zoom);
+          const tileCoords = latLngToTileXY(center.lat, center.lng, tileQuery.z);
+          tileQuery.x = tileCoords.x;
+          tileQuery.y = tileCoords.y;
+        };
+        
+        // 经纬度转瓦片坐标函数
+        const latLngToTileXY = (lat, lng, zoom) => {
+          const n = Math.pow(2, zoom);
+          const tileX = Math.floor((lng + 180) / 360 * n);
+          const latRad = lat * Math.PI / 180;
+          const tileY = Math.floor((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2 * n);
+          
+          return { x: tileX, y: tileY };
+        };
+        
+        // 初始化地图
+        onMounted(() => {
+          // 保存地图实例以便后续使用
+          map = L.map('map-container').setView([latitude.value, longitude.value], zoomLevel.value);
+          
+          // 初始化默认地图图层
+          currentTileLayer = L.tileLayer('https://webrd02.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}', {
+            maxZoom: 18,
+            attribution: '© 高德地图'
+          }).addTo(map);
+          
+          // 其他地图初始化代码...
+        });
+        
+        // 返回所有需要的响应式状态和方法
+        return {
+          // 现有的状态和方法...
+          longitude,
+          latitude,
+          zoomLevel,
+          r_t,
+          activeTab,
+          
+          // 地图控制
+          zoomIn,
+          zoomOut,
+          locateMe,
+          
+          // 地图源切换
+          useMongoDBSource,
+          switchMapSource,
+          
+          // MongoDB相关
+          tileQuery,
+          tileData,
+          fetchTileData,
+          fetchCurrentTiles,
+          
+          // 其他需要暴露的方法...
+          updateMap() {
+            if (map) {
+              map.setView([latitude.value, longitude.value], zoomLevel.value);
+            }
+          },
+          
+          addPath() {
+            // 实现添加路径的逻辑...
+          },
+          
+          clearPaths() {
+            // 实现清除路径的逻辑...
+          },
+          
+          async downloadGeoJSON() {
+            // 使用全局的exportGeoJSON函数（支持File System Access API）
+            if (typeof window.exportGeoJSON === 'function') {
+              try {
+                await window.exportGeoJSON({ includeNodes: false });
+                this.$message({
+                  type: 'success',
+                  message: '✅ GeoJSON文件导出成功！'
+                });
+              } catch (error) {
+                console.error('GeoJSON导出失败:', error);
+                this.$message({
+                  type: 'error',
+                  message: `❌ 导出失败: ${error.message}`
+                });
+              }
+            } else {
+              this.$message({
+                type: 'warning',
+                message: '⚠️ GeoJSON处理器未加载，请刷新页面重试'
+              });
+            }
+          },
+
+          importGeoJSON() {
+            // 使用全局的importGeoJSON函数
+            if (typeof window.importGeoJSON === 'function') {
+              window.importGeoJSON();
+            } else {
+              this.$message({
+                type: 'warning',
+                message: '⚠️ GeoJSON处理器未加载，请刷新页面重试'
+              });
+            }
+          },
+          
+          downloadCalculatedPaths() {
+            // 实现下载计算路径的逻辑...
+          },
+          
+          completePath() {
+            // 实现完成路径的逻辑...
+          },
+          
+          showPathManager() {
+            // 实现显示路径管理器的逻辑...
+          },
+          
+          exportMapImage() {
+            // 实现导出地图图片的逻辑...
+          },
+          
+          handleFileChange() {
+            // 实现文件变更处理逻辑...
+          },
+          
+          uploadGeoJSON() {
+            // 实现上传GeoJSON的逻辑...
+          }
+        };
+      }
+    });
+    */
+
+    // Vue应用挂载已移动到gui.js中
+
+    // 端到端测试套件加载（已禁用 - 文件不存在）
+    </script>
+    <!-- <script src="./end-to-end-test-suite.js"></script> -->
+    <script>
+    // 页面加载完成后自动初始化测试环境（已禁用）
+    /*
+    document.addEventListener('DOMContentLoaded', function() {
+        console.log('📋 端到端测试环境已准备就绪');
+        console.log('🚀 使用 window.e2eTests.runAllTests() 开始完整测试');
+        console.log('📊 测试报告将显示在控制台中');
+    });
+    */
+    // app.use(ElementPlus);
+    // app.mount('#app');
+  </script>
+</body>
+</html> 
